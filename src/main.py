@@ -1,3 +1,4 @@
+#import functions from other scripts
 from load_data import load_data
 from preprocess import TF_IDF
 from logistic_regression import logistic_regression, plot_learning_curve, logistic_regression_confusion_matrix
@@ -6,9 +7,10 @@ from logistic_regression import logistic_regression, plot_learning_curve, logist
 import os
 import torch
 from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, random_split
 import torch.nn as nn
 import torch.optim as optim
-from LSTM import LSTMClassifier, ATISDataset, evaluate, plot_training_history, plot_confusion_matrix
+from LSTM import LSTMClassifier, ATISDataset ,train , evaluate, plot_training_history, plot_confusion_matrix
 from preprocess import LSTM_data_preprocessing
 from matplotlib import pyplot as plt
 
@@ -38,7 +40,7 @@ def main():
     #preprocessing for TF-IDF
     X_train_tfidf, X_test_tfidf, vectorizer= TF_IDF(train_tokens, test_tokens)
     print("Preprocessing TF-IDF data completed...")
-
+    print("logistic regression use CV to validate")
     # model
     clf, y_pred, acc, macro_f1 = logistic_regression(X_train_tfidf,X_test_tfidf,test_intent, train_intent, OUTPUT_DIR=MODEL_DIR, vectorizer=vectorizer )
     
@@ -57,58 +59,21 @@ def main():
     print("Preprocessing data for LSTM...")
     train_data, train_label, test_data, test_label, vocab_size, num_classes, idx_intent, vocab_idx, class_names = LSTM_data_preprocessing(train_tokens,train_intent, train_avg_tokens, test_tokens, test_intent)
 
-    # setting device (cuda/mps/cpu)
-    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
-    print(f"Using device: {device}")
-
     # Build DataLoader
     BATCH_SIZE = 64
-    train_dataset = ATISDataset(train_data, train_label)
+    full_train_dataset = ATISDataset(train_data, train_label)
     test_dataset = ATISDataset(test_data, test_label)
+    train_size = int(0.8 * len(full_train_dataset))
+    val_size = len(full_train_dataset) - train_size
+    train_dataset, val_dataset = random_split(full_train_dataset, [train_size, val_size], generator=torch.Generator().manual_seed(42))
+    print(f"Dataset Split -> Train: {len(train_dataset)}, Val: {len(val_dataset)}, Test: {len(test_dataset)}")
+
     train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
+    val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
     test_loader = DataLoader(test_dataset, batch_size=BATCH_SIZE, shuffle=False)
 
     # Training method
     EPOCHS = 30
-
-    def train(model, EPOCHS, optimizer, train_loader, test_loader, lr_scheduler=None):
-        train_losses = []
-        val_losses = []
-        val_f1s = []
-
-        criterion = nn.CrossEntropyLoss()
-
-        print(f"\nStarting training for {EPOCHS} epochs...")
-        for epoch in range(EPOCHS):
-            model.train()
-            epoch_loss = 0
-            
-            for text, labels in train_loader:
-                text, labels = text.to(device), labels.to(device)
-                
-                optimizer.zero_grad()        # gradient=0
-                predictions = model(text)    # Forward
-                loss = criterion(predictions, labels) # Loss
-                loss.backward()              # Backward
-                optimizer.step()             # Update
-                
-                epoch_loss += loss.item()
-
-            # evaluate
-            avg_val_loss, val_acc, val_f1 = evaluate(model, test_loader, criterion, device)
-            #record the train history
-            avg_train_loss = epoch_loss / len(train_loader)
-            train_losses.append(avg_train_loss)
-            val_losses.append(avg_val_loss)
-            val_f1s.append(val_f1)
-
-            if lr_scheduler:
-                lr_scheduler.step(avg_val_loss)
-            
-            print(f"Epoch: {epoch+1:02} | Train Loss: {epoch_loss/len(train_loader):.3f} | "
-                f"Val Loss: {avg_val_loss:.3f} | Val Acc: {val_acc:.3f} | Val Macro F1: {val_f1:.3f}")
-        
-        return model, train_losses, val_losses, val_f1s
 
 
     #----------------------------- Experiement 3_a: LSTM -----------------------------
@@ -116,27 +81,31 @@ def main():
     print(" EXPERIMENT 3A: LSTM ")
     print("="*40)
 
+    # setting device
+    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    print(f"Using device: {device}")
+
     # 1. Build model
     model = LSTMClassifier(vocab_size, embed_dim=128, hidden_dim=256, output_dim=num_classes)
     model = model.to(device)
 
     # 2. train
     optimizer = optim.Adam(model.parameters(), lr=0.001)
-    model, train_losses, val_losses, val_f1s = train(model, EPOCHS, optimizer, train_loader, test_loader)
+    model, train_losses, val_losses, val_f1s = train(model, EPOCHS, optimizer, train_loader, val_loader, device, lr_scheduler=None)
 
     # 3. save model
     save_path = os.path.join(MODEL_DIR, "lstm_model.pt")
     torch.save(model.state_dict(), save_path)
     print(f"Model saved to {save_path}")
 
-    # 4. Plot the learniung curve
+    # 4. Plot the learniung curve: val_losses
     plot_training_history(train_losses, val_losses, val_f1s)
     # save img
     save_path = os.path.join(FIGURE_DIR, "lstm_learning_curve.png")
     plt.savefig(save_path)
     print(f"\nLearning curve saved to {save_path}")
 
-    #plot confusion matrix
+    #plot confusion matrix: test_loader
     plot_confusion_matrix(model, iterator=test_loader, device=device, classes=class_names)
     #save img
     save_path = os.path.join(FIGURE_DIR, "lstm_cm.png")
@@ -163,8 +132,8 @@ def main():
 
     # 2. train
     optimizer = optim.Adam(model.parameters(), lr=0.001)
-    model, train_losses, val_losses, val_f1s = train(model, EPOCHS, optimizer, train_loader, test_loader)
-
+    model, train_losses, val_losses, val_f1s = train(model, EPOCHS, optimizer, train_loader, val_loader, device, lr_scheduler=None)
+    
     # 3. save model
     save_path = os.path.join(MODEL_DIR, "lstmGloVe_model.pt")
     torch.save(model.state_dict(), save_path)
@@ -203,7 +172,7 @@ def main():
     optimizer = optim.Adam(model.parameters(), lr=0.002)
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.1, patience=5)
     EPOCHS = 30
-    model, train_losses, val_losses, val_f1s = train(model, EPOCHS, optimizer, train_loader, test_loader, lr_scheduler=scheduler)
+    model, train_losses, val_losses, val_f1s = train(model, EPOCHS, optimizer, train_loader, val_loader, device, lr_scheduler=scheduler)
 
     # 3. save model
     save_path = os.path.join(MODEL_DIR, "lstmGloVe_model_opt.pt")

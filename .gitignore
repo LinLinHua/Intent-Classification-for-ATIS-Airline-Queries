@@ -1,0 +1,14 @@
+# --- System Files (Mac) ---
+.DS_Store
+
+# --- Python Environment & Cache ---
+venv/
+.env/
+__pycache__/
+*.pyc
+
+# --- Large Data ---
+data/
+
+# --- Model Artifacts ---
+output/models/

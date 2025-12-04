@@ -1,9 +1,13 @@
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset
+import torch.optim as optim
+
+#for evaluate
 from sklearn.metrics import f1_score, accuracy_score
 import numpy as np
 from matplotlib import pyplot as plt
+
 
 #for confusion matrix
 from sklearn.metrics import confusion_matrix
@@ -57,6 +61,48 @@ class LSTMClassifier(nn.Module):
         logits = self.fc(self.dropout(last_hidden))
         return logits
 
+
+def train(model, EPOCHS, optimizer, train_loader, val_loader, device, lr_scheduler=None):
+    train_losses = []
+    val_losses = []
+    val_f1s = []
+
+    EPOCHS = 30
+
+    criterion = nn.CrossEntropyLoss()
+
+    print(f"\nStarting training for {EPOCHS} epochs...")
+    for epoch in range(EPOCHS):
+        model.train()
+        epoch_loss = 0
+        
+        for text, labels in train_loader:
+            text, labels = text.to(device), labels.to(device)
+            
+            optimizer.zero_grad()        # gradient=0
+            predictions = model(text)    # Forward
+            loss = criterion(predictions, labels) # Loss
+            loss.backward()              # Backward
+            optimizer.step()             # Update
+            
+            epoch_loss += loss.item()
+
+        # evaluate
+        avg_val_loss, val_acc, val_f1 = evaluate(model, val_loader, criterion, device)
+        #record the train history
+        avg_train_loss = epoch_loss / len(train_loader)
+        train_losses.append(avg_train_loss)
+        val_losses.append(avg_val_loss)
+        val_f1s.append(val_f1)
+
+        if lr_scheduler:
+            lr_scheduler.step(avg_val_loss)
+        
+        print(f"Epoch: {epoch+1:02} | Train Loss: {epoch_loss/len(train_loader):.3f} | "
+            f"Val Loss: {avg_val_loss:.3f} | Val Acc: {val_acc:.3f} | Val Macro F1: {val_f1:.3f}")
+    
+    return model, train_losses, val_losses, val_f1s
+    
 def evaluate(model, iterator, criterion, device):
     model.eval() # no dropout
     epoch_loss = 0
